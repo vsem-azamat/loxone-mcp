@@ -213,6 +213,9 @@ func (s States) climateSummary(d *Device, out map[string]any) {
 	if v, ok := s.num(d, "activeMode"); ok {
 		out["mode"] = activeModeName(int(v))
 	}
+	if dir := s.direction(d); dir != "" {
+		out["direction"] = dir
+	}
 	if v, _ := s.flag(d, "openWindow"); v {
 		out["window_open"] = true
 	}

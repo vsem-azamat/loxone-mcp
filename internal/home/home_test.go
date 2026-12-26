@@ -262,7 +262,7 @@ func TestClimateCommands(t *testing.T) {
 	wantUntil := time.Date(2026, 1, 2, 7, 0, 0, 0, time.UTC).Sub(time.Date(2009, 1, 1, 0, 0, 0, 0, time.UTC)) / time.Second
 	c, err := st.ClimateCommand(d, ClimateAction{Action: "temperature", Temperature: p(21.3)}, now)
 	// 21.5 °C, heating only: 215*256 + 16 + 32
-	if err != nil || c.Cmd != fmt.Sprintf("override/55088/%d/21.500000", wantUntil) || c.Target == nil || *c.Target != 21.5 {
+	if err != nil || c.Cmd != fmt.Sprintf("override/55088/%d/21.500000", wantUntil) || c.Hold == nil || *c.Hold != (Hold{Mode: 55088, Temperature: 21.5}) {
 		t.Fatalf("temperature: %+v %v (want until %d)", c, err, wantUntil)
 	}
 	for _, m := range []struct {
@@ -284,6 +284,22 @@ func TestClimateCommands(t *testing.T) {
 		}
 	}
 	st.Store.SetNumber(operatingMode, 0)
+	for _, m := range []struct {
+		current, room float64
+		note          string
+	}{
+		{1, 19, ""},
+		{1, 23, "only cool down by itself"},
+		{2, 23, ""},
+		{2, 19, "will not be heated"},
+	} {
+		st.Store.SetNumber(currentMode, m.current)
+		st.Store.SetNumber("30000000-0000-0001-ffff0000000000a2", m.room)
+		c, err := st.ClimateCommand(d, ClimateAction{Action: "temperature", Temperature: p(21.5)}, now)
+		if err != nil || (c.Note == "") != (m.note == "") || !strings.Contains(c.Note, m.note) {
+			t.Errorf("current mode %v, room %v: note %q, %v", m.current, m.room, c.Note, err)
+		}
+	}
 	st.Store.SetNumber(currentMode, 1)
 	c, err = st.ClimateCommand(d, ClimateAction{Action: "override", Mode: "eco", Minutes: 60}, now)
 	if err != nil || !strings.HasPrefix(c.Cmd, "override/0/") {

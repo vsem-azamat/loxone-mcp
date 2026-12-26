@@ -238,22 +238,41 @@ func TestAllLightsOffSkipsReadOnly(t *testing.T) {
 	}
 }
 
-func TestTemperatureIsCheckedAgainstTheTarget(t *testing.T) {
+func TestHeldTemperatureIsChecked(t *testing.T) {
+	const held = 53808 // 21 °C, heating only
 	for _, c := range []struct {
-		name   string
-		target float64
-		ok     bool
+		name          string
+		before        map[string]float64
+		effect, later map[string]float64
+		drop          bool
+		ok, confirmed bool
+		err           string
 	}{
-		{"held", 21, true},
-		{"another target", 5, false},
+		{name: "held", effect: map[string]float64{tempTarget: 21, activeMode: held}, ok: true, confirmed: true},
+		{name: "target arrives late", effect: map[string]float64{tempActual: 21.5}, later: map[string]float64{tempTarget: 21, activeMode: held}, ok: true, confirmed: true},
+		{name: "another target", effect: map[string]float64{tempTarget: 5, activeMode: 3}, confirmed: true, err: "its target is 5 °C"},
+		{name: "nothing published", err: "its target is 19.5 °C"},
+		{name: "old target equals the request", before: map[string]float64{tempTarget: 21, activeMode: 1}, effect: map[string]float64{tempActual: 21.5}, confirmed: true, err: "does not hold 21 °C"},
+		{name: "connection lost", effect: map[string]float64{tempActual: 21.5}, drop: true, ok: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := setup(t, nil)
+			if c.before != nil {
+				e.call(t, "home_overview", nil) // connected
+				e.ms.Push(c.before, nil)
+				time.Sleep(100 * time.Millisecond)
+			}
 			e.ms.SetEffect(func(_, cmd string) (map[string]float64, map[string]string, int) {
-				if !strings.HasPrefix(cmd, "override/53808/") { // 21 °C, heating only
-					return nil, nil, 0
+				if !strings.HasPrefix(cmd, "override/53808/") {
+					return nil, nil, 404
 				}
-				return map[string]float64{tempTarget: c.target, activeMode: 53808}, nil, 0
+				if c.later != nil {
+					time.AfterFunc(700*time.Millisecond, func() { e.ms.Push(c.later, nil) })
+				}
+				if c.drop {
+					time.AfterFunc(600*time.Millisecond, e.ms.DropConnections)
+				}
+				return c.effect, nil, 0
 			})
 			out, isErr, text := e.call(t, "set_climate", map[string]any{"target": "living", "action": "temperature", "temperature": 21})
 			if isErr {
@@ -261,7 +280,7 @@ func TestTemperatureIsCheckedAgainstTheTarget(t *testing.T) {
 			}
 			r := out["results"].([]any)[0].(map[string]any)
 			msg, _ := r["error"].(string)
-			if r["ok"] != c.ok || r["confirmed"] != true || strings.Contains(msg, "5 °C instead of 21 °C") == c.ok {
+			if r["ok"] != c.ok || r["confirmed"] != c.confirmed || (msg == "") != (c.err == "") || !strings.Contains(msg, c.err) {
 				t.Fatalf("result %v", r)
 			}
 			if _, warned := out["warning"]; warned == c.ok {

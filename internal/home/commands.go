@@ -17,9 +17,17 @@ type Command struct {
 	Cmd  string
 	// NoChange is set when the device is already in the requested state; nothing is sent.
 	NoChange bool
-	// Target is the temperature a climate device must report as its target after the command;
-	// nil when the command does not set one.
-	Target *float64
+	// Hold is what a climate device must report after the command; nil when the command does not
+	// hold a temperature.
+	Hold *Hold
+	// Note tells the caller what the command will not do.
+	Note string
+}
+
+// Hold is a held temperature as the controller reports it.
+type Hold struct {
+	Mode        int // the activeMode
+	Temperature float64
 }
 
 // checkLive refuses a device the Miniserver currently locks against commands.
@@ -248,22 +256,47 @@ func (s States) holdTemperature(d *Device, t string, until int64) (Command, erro
 		return Command{}, fmt.Errorf("%s is in the operating mode %q, so it has no schedule to return to; a temperature can be held only in an automatic mode", d.ID, operatingModeName(int(m)))
 	}
 	id := int(math.Round(target*10))*256 + fixedTemperature
-	switch m, _ := s.num(d, "currentMode"); m {
-	case 1:
+	room, known := s.num(d, "tempActual")
+	note := ""
+	switch s.direction(d) {
+	case "heating":
 		id += fixedMayHeat
-	case 2:
+		if known && room > target {
+			note = fmt.Sprintf("the controller is heating, not cooling: the room is at %g °C and will only cool down by itself", round1(room))
+		}
+	case "cooling":
 		id += fixedMayCool
+		if known && room < target {
+			note = fmt.Sprintf("the controller is cooling, not heating: the room is at %g °C and will not be heated", round1(room))
+		}
 	default:
-		return Command{}, fmt.Errorf("%s does not report whether it is heating or cooling; use action override with mode comfort or eco", d.ID)
+		return Command{}, fmt.Errorf("%s does not report a single direction (heating or cooling); use action override with mode comfort or eco", d.ID)
 	}
-	return Command{UUID: d.UUID, Cmd: fmt.Sprintf("override/%d/%d/%.6f", id, until, target), Target: &target}, nil
+	return Command{
+		UUID: d.UUID, Cmd: fmt.Sprintf("override/%d/%d/%.6f", id, until, target),
+		Hold: &Hold{Mode: id, Temperature: target}, Note: note,
+	}, nil
 }
 
-// TargetReached reports whether the device's target temperature is the one a command set, and
-// the target it reports.
-func (s States) TargetReached(d *Device, want float64) (bool, float64) {
-	got, ok := s.num(d, "tempTarget")
-	return ok && math.Abs(got-want) < 0.05, got
+// direction is what a room controller is working on, "heating" or "cooling"; "" when it reports
+// neither or both.
+func (s States) direction(d *Device) string {
+	switch m, _ := s.num(d, "currentMode"); m {
+	case 1:
+		return "heating"
+	case 2:
+		return "cooling"
+	default:
+		return ""
+	}
+}
+
+// Holds reports whether the controller holds the temperature of a command, and the target it
+// reports.
+func (s States) Holds(d *Device, h Hold) (bool, float64) {
+	target, ok := s.num(d, "tempTarget")
+	mode, _ := s.num(d, "activeMode")
+	return ok && math.Abs(target-h.Temperature) < 0.05 && int(mode) == h.Mode, target
 }
 
 // ClimateCommand builds the command of a climate action.
