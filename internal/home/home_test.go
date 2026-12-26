@@ -2,6 +2,7 @@ package home
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -250,7 +251,8 @@ func TestBlindCommands(t *testing.T) {
 }
 
 func TestClimateCommands(t *testing.T) {
-	st := testStates(t, map[string]float64{"30000000-0000-0001-ffff0000000000a4": 22}, map[string]string{
+	const operatingMode, currentMode = "30000000-0000-0001-ffff0000000000a8", "30000000-0000-0001-ffff0000000000ab"
+	st := testStates(t, map[string]float64{"30000000-0000-0001-ffff0000000000a4": 22, operatingMode: 0, currentMode: 1}, map[string]string{
 		"30000000-0000-0001-ffff0000000000a9": "[]",
 	})
 	d, _ := st.Map.Resolve("living.climate")
@@ -259,9 +261,46 @@ func TestClimateCommands(t *testing.T) {
 	// 240 minutes later, counted in UTC seconds since 2009 whatever the Miniserver's zone
 	wantUntil := time.Date(2026, 1, 2, 7, 0, 0, 0, time.UTC).Sub(time.Date(2009, 1, 1, 0, 0, 0, 0, time.UTC)) / time.Second
 	c, err := st.ClimateCommand(d, ClimateAction{Action: "temperature", Temperature: p(21.3)}, now)
-	if err != nil || c.Cmd != "override/3/"+formatNumber(float64(wantUntil))+"/21.5" {
+	// 21.5 °C, heating only: 215*256 + 16 + 32
+	if err != nil || c.Cmd != fmt.Sprintf("override/55088/%d/21.500000", wantUntil) || c.Hold == nil || *c.Hold != (Hold{Mode: 55088, Temperature: 21.5}) {
 		t.Fatalf("temperature: %+v %v (want until %d)", c, err, wantUntil)
 	}
+	for _, m := range []struct {
+		operating, current float64
+		want               string // the mode id, or "" when refused
+	}{
+		{0, 2, "55120"}, // cooling: 215*256 + 16 + 64
+		{1, 1, "55088"},
+		{2, 2, "55120"},
+		{0, 0, ""}, // the direction is not known
+		{3, 1, ""}, // manual: no schedule to return to
+		{-1, 1, ""},
+	} {
+		st.Store.SetNumber(operatingMode, m.operating)
+		st.Store.SetNumber(currentMode, m.current)
+		c, err := st.ClimateCommand(d, ClimateAction{Action: "temperature", Temperature: p(21.5)}, now)
+		if m.want == "" && err == nil || m.want != "" && !strings.HasPrefix(c.Cmd, "override/"+m.want+"/") {
+			t.Errorf("operating mode %v, current mode %v: %+v %v", m.operating, m.current, c, err)
+		}
+	}
+	st.Store.SetNumber(operatingMode, 0)
+	for _, m := range []struct {
+		current, room float64
+		note          string
+	}{
+		{1, 19, ""},
+		{1, 23, "only cool down by itself"},
+		{2, 23, ""},
+		{2, 19, "will not be heated"},
+	} {
+		st.Store.SetNumber(currentMode, m.current)
+		st.Store.SetNumber("30000000-0000-0001-ffff0000000000a2", m.room)
+		c, err := st.ClimateCommand(d, ClimateAction{Action: "temperature", Temperature: p(21.5)}, now)
+		if err != nil || (c.Note == "") != (m.note == "") || !strings.Contains(c.Note, m.note) {
+			t.Errorf("current mode %v, room %v: note %q, %v", m.current, m.room, c.Note, err)
+		}
+	}
+	st.Store.SetNumber(currentMode, 1)
 	c, err = st.ClimateCommand(d, ClimateAction{Action: "override", Mode: "eco", Minutes: 60}, now)
 	if err != nil || !strings.HasPrefix(c.Cmd, "override/0/") {
 		t.Fatalf("eco: %+v %v", c, err)
@@ -485,5 +524,20 @@ func TestDeniedOptions(t *testing.T) {
 	}
 	if _, err := ParseOverlay([]byte(`devices: {"x": {id: a, deny_options: [off]}}`)); err == nil {
 		t.Fatal("non-numeric deny_options accepted")
+	}
+}
+
+func TestHeldTemperatureSummary(t *testing.T) {
+	st := testStates(t, map[string]float64{
+		"30000000-0000-0001-ffff0000000000a3": 18,
+		"30000000-0000-0001-ffff0000000000a7": 46128,
+	}, map[string]string{
+		"30000000-0000-0001-ffff0000000000a9": `[{"start":567478972,"end":567479569,"reason":46128,"isTimer":true}]`,
+	})
+	d, _ := st.Map.Resolve("living.climate")
+	out := st.Summary(d)
+	ov, _ := out["override"].(map[string]any)
+	if out["mode"] != "manual" || ov["reason"] != "fixed temperature" {
+		t.Fatalf("summary %v", out)
 	}
 }

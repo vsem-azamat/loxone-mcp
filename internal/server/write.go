@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -142,6 +143,7 @@ type deviceResult struct {
 	NoChange  bool           `json:"no_change,omitempty"`
 	Command   string         `json:"-"` // for the audit record only
 	Error     string         `json:"error,omitempty"`
+	Note      string         `json:"note,omitempty"`
 	Before    map[string]any `json:"before"`
 	After     map[string]any `json:"after,omitempty"`
 }
@@ -175,7 +177,7 @@ func (s *Server) execute(ctx context.Context, req *mcp.CallToolRequest, st home.
 			continue
 		}
 		cmds[i] = c
-		results[i].Command = c.Cmd
+		results[i].Command, results[i].Note = c.Cmd, c.Note
 	}
 	if len(buildErrs) > 0 {
 		s.log.Warn("write refused", "tool", tool, "client", client, "target", scope.Description, "args", args, "errors", buildErrs)
@@ -199,10 +201,11 @@ func (s *Server) execute(ctx context.Context, req *mcp.CallToolRequest, st home.
 		watch[d.ID] = d.StateUUIDs()
 	}
 	confirmed := s.waitForStates(ctx, watch, sent)
+	s.checkHolds(ctx, st, scope.Devices, cmds, results, confirmed, sent)
 	okCount := 0
 	for i, d := range scope.Devices {
 		results[i].After = st.Summary(d)
-		if !results[i].NoChange && results[i].OK {
+		if _, sent := watch[d.ID]; sent {
 			c := confirmed[d.ID]
 			results[i].Confirmed = &c
 		}
@@ -274,6 +277,54 @@ func (s *Server) waitForStates(ctx context.Context, watch map[string][]string, s
 			return done
 		case <-ctx.Done():
 			return done
+		}
+	}
+}
+
+// checkHolds waits, at most one settle time for all devices together, until every controller told
+// to hold a temperature reports that it does, and turns the results of the others into errors.
+// When the call or the connection ends first, the states are old and the result is unconfirmed.
+func (s *Server) checkHolds(ctx context.Context, st home.States, devices []*home.Device, cmds []home.Command, results []deviceResult, confirmed map[string]bool, since time.Time) {
+	deadline := time.NewTimer(s.opts.SettleWait)
+	defer deadline.Stop()
+	for expired := false; ; {
+		changed := st.Store.Changed()
+		live := ctx.Err() == nil && s.ms.Status().Connected
+		waiting := false
+		for i, d := range devices {
+			if cmds[i].Hold == nil || !results[i].OK {
+				continue
+			}
+			ok, got := st.Holds(d, *cmds[i].Hold)
+			// a hold that is extended looks the same before and after the command
+			published := slices.ContainsFunc(d.StateUUIDs(), func(u string) bool {
+				v, found := st.Store.Get(u)
+				return found && v.Updated.After(since)
+			})
+			switch {
+			case ok && published:
+				confirmed[d.ID] = true
+			case ok && expired:
+				confirmed[d.ID] = false
+			case !live:
+				confirmed[d.ID] = false
+			case expired:
+				confirmed[d.ID] = published
+				results[i].OK = false
+				results[i].Error = fmt.Sprintf("the Miniserver took the command, but the controller does not hold %g °C: its target is %g °C; stop_override returns to the schedule", cmds[i].Hold.Temperature, got)
+			default:
+				waiting = true
+			}
+		}
+		if !waiting {
+			return
+		}
+		select {
+		case <-changed:
+		case <-time.After(200 * time.Millisecond): // a lost connection changes no state
+		case <-deadline.C:
+			expired = true
+		case <-ctx.Done():
 		}
 	}
 }

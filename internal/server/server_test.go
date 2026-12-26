@@ -45,6 +45,10 @@ const (
 	smokeLevel   = "70000000-0000-0001-ffff0000000000a1"
 	meterText    = "60000000-0000-0001-ffff0000000000a1"
 	tempActual   = "30000000-0000-0001-ffff0000000000a2"
+	tempTarget   = "30000000-0000-0001-ffff0000000000a3"
+	activeMode   = "30000000-0000-0001-ffff0000000000a7"
+	operating    = "30000000-0000-0001-ffff0000000000a8"
+	currentMode  = "30000000-0000-0001-ffff0000000000ab"
 )
 
 type env struct {
@@ -56,7 +60,7 @@ type env struct {
 func setup(t *testing.T, structureFile []byte) *env {
 	t.Helper()
 	ms := fakems.New(
-		map[string]float64{bedroomPos: 0, livingPos: 0.5, smokeLevel: 0, tempActual: 21.4},
+		map[string]float64{bedroomPos: 0, livingPos: 0.5, smokeLevel: 0, tempActual: 21.4, tempTarget: 19.5, operating: 0, currentMode: 1},
 		map[string]string{
 			livingMoods:                           `[{"name":"Bright","id":777},{"name":"Off","id":778}]`,
 			livingActive:                          "[777]",
@@ -231,6 +235,63 @@ func TestAllLightsOffSkipsReadOnly(t *testing.T) {
 	out, _, _ = e.call(t, "set_lights", map[string]any{"target": "living.light", "action": "off"})
 	if len(e.ms.Commands()) != 1 || out["results"].([]any)[0].(map[string]any)["no_change"] != true {
 		t.Fatalf("second off: %v %v", e.ms.Commands(), out)
+	}
+}
+
+func TestHeldTemperatureIsChecked(t *testing.T) {
+	const held = 53808 // 21 °C, heating only
+	for _, c := range []struct {
+		name          string
+		before        map[string]float64
+		effect, later map[string]float64
+		drop          bool
+		ok, confirmed bool
+		err           string
+	}{
+		{name: "held", effect: map[string]float64{tempTarget: 21, activeMode: held}, ok: true, confirmed: true},
+		{name: "target arrives late", effect: map[string]float64{tempActual: 21.5}, later: map[string]float64{tempTarget: 21, activeMode: held}, ok: true, confirmed: true},
+		{name: "another target", effect: map[string]float64{tempTarget: 5, activeMode: 3}, confirmed: true, err: "its target is 5 °C"},
+		{name: "nothing published", err: "its target is 19.5 °C"},
+		{name: "old target equals the request", before: map[string]float64{tempTarget: 21, activeMode: 1}, effect: map[string]float64{tempActual: 21.5}, confirmed: true, err: "does not hold 21 °C"},
+		{name: "extended", before: map[string]float64{tempTarget: 21, activeMode: held}, later: map[string]float64{activeMode: held}, ok: true, confirmed: true},
+		{name: "extended, nothing published", before: map[string]float64{tempTarget: 21, activeMode: held}, ok: true},
+		{name: "connection lost", effect: map[string]float64{tempActual: 21.5}, drop: true, ok: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := setup(t, nil)
+			if c.before != nil {
+				e.call(t, "home_overview", nil) // connected
+				e.ms.Push(c.before, nil)
+				time.Sleep(100 * time.Millisecond)
+			}
+			e.ms.SetEffect(func(_, cmd string) (map[string]float64, map[string]string, int) {
+				if !strings.HasPrefix(cmd, "override/53808/") {
+					return nil, nil, 404
+				}
+				if c.later != nil {
+					time.AfterFunc(700*time.Millisecond, func() { e.ms.Push(c.later, nil) })
+				}
+				if c.drop {
+					time.AfterFunc(600*time.Millisecond, e.ms.DropConnections)
+				}
+				return c.effect, nil, 0
+			})
+			out, isErr, text := e.call(t, "set_climate", map[string]any{"target": "living", "action": "temperature", "temperature": 21})
+			if isErr {
+				t.Fatal(text)
+			}
+			r := out["results"].([]any)[0].(map[string]any)
+			msg, _ := r["error"].(string)
+			if r["ok"] != c.ok || r["confirmed"] != c.confirmed || (msg == "") != (c.err == "") || !strings.Contains(msg, c.err) {
+				t.Fatalf("result %v", r)
+			}
+			if _, warned := out["warning"]; warned == c.ok {
+				t.Fatalf("answer %v", out)
+			}
+			if strings.Contains(e.logs.String(), `"outcome":"error"`) == c.ok {
+				t.Fatalf("audit %s", e.logs.String())
+			}
+		})
 	}
 }
 
