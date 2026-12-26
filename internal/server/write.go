@@ -309,6 +309,7 @@ func (s *Server) checkHolds(ctx context.Context, st home.States, devices []*home
 			case !live:
 				confirmed[d.ID] = false
 			case expired:
+				confirmed[d.ID] = published
 				results[i].OK = false
 				results[i].Error = fmt.Sprintf("the Miniserver took the command, but the controller does not hold %g °C: its target is %g °C; stop_override returns to the schedule", cmds[i].Hold.Temperature, got)
 			default:
