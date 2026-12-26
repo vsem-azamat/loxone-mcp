@@ -717,7 +717,7 @@ func TestStrangersCannotBlockTheSignIn(t *testing.T) {
 	}
 	e.siriKey(t)
 	long := authorizeURL(e, "home-id", redirect) + strings.Repeat("x", 5000)
-	if res, _ := do(t, e.web, "GET", strings.Replace(long, "response_type=code", "", 1), nil, ""); res.StatusCode != http.StatusBadRequest {
+	if res, _ := do(t, e.web, "GET", long, nil, ""); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("an oversized request: %d", res.StatusCode)
 	}
 }

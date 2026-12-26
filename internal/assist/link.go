@@ -88,10 +88,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var refresh string
-		if refresh, err = s.grants.issue(grantRefresh, c.email, 0); err == nil {
-			access, err = s.grants.issue(grantAccess, c.email, accessTTL)
-		}
-		if err == nil {
+		if refresh, access, err = s.grants.link(c.email); err == nil {
 			answer["refresh_token"] = refresh
 			s.log.Info("google home linked", "email", c.email)
 		}

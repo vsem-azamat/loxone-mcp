@@ -35,7 +35,7 @@ A YAML file with two maps, keyed by the UUIDs of the structure file (`rooms` key
 
 | Key | Meaning |
 | --- | --- |
-| `id` | Stable id agents use (`[a-z0-9][a-z0-9._-]*`). Default: the folded Miniserver name |
+| `id` | Stable id agents use (`[a-z0-9][a-z0-9._-]*`, not `all`). Default: the folded Miniserver name |
 | `name` | Display name. Default: the Miniserver name |
 | `aliases` | More names that select the room |
 | `hidden` | `true` hides the room and every device in it |
@@ -44,7 +44,7 @@ A YAML file with two maps, keyed by the UUIDs of the structure file (`rooms` key
 
 | Key | Meaning |
 | --- | --- |
-| `id` | Stable id (`[a-z0-9][a-z0-9._-]*`, unique). Default: `<room id>.<kind>.<folded name>` |
+| `id` | Stable id (`[a-z0-9][a-z0-9._-]*`, unique, not `all`). Default: `<room id>.<kind>.<folded name>` |
 | `name`, `description` | What agents see. The Miniserver name always matches too |
 | `aliases` | More names, in any language |
 | `safety` | `control` (the write tools may change it), `read` (default) or `hidden` (not shown at all) |

@@ -101,13 +101,22 @@ func (g *grants) update(change func(all map[string]grant)) error {
 	return nil
 }
 
-func (g *grants) issue(kind, email string, ttl time.Duration) (string, error) {
-	t := randomToken()
-	v := grant{Kind: kind, Email: email, Created: g.now().UTC()}
-	if ttl > 0 {
-		v.Expires = v.Created.Add(ttl)
-	}
-	return t, g.update(func(all map[string]grant) { all[hashToken(t)] = v })
+// issueSiri issues a Siri key.
+func (g *grants) issueSiri(email string) (string, error) {
+	key := randomToken()
+	return key, g.update(func(all map[string]grant) {
+		all[hashToken(key)] = grant{Kind: grantSiri, Email: email, Created: g.now().UTC()}
+	})
+}
+
+// link issues the two tokens of a new Google Home link.
+func (g *grants) link(email string) (refresh, access string, err error) {
+	refresh, access = randomToken(), randomToken()
+	return refresh, access, g.update(func(all map[string]grant) {
+		now := g.now().UTC()
+		all[hashToken(refresh)] = grant{Kind: grantRefresh, Email: email, Created: now}
+		all[hashToken(access)] = grant{Kind: grantAccess, Email: email, Created: now, Expires: now.Add(accessTTL)}
+	})
 }
 
 var errUnknownToken = errors.New("unknown or revoked token")

@@ -45,7 +45,7 @@ func (s *Server) siriKeys(w http.ResponseWriter, r *http.Request) {
 			s.errorPage(w, http.StatusConflict, "You have too many keys. Revoke them first.")
 			return
 		}
-		key, err = s.grants.issue(grantSiri, l.email, 0)
+		key, err = s.grants.issueSiri(l.email)
 	case "revoke":
 		n, err = s.grants.revoke(l.email, grantSiri)
 	case "unlink":
