@@ -100,6 +100,9 @@ func (o *Overlay) validate() error {
 		if !idPattern.MatchString(r.ID) {
 			errs = append(errs, fmt.Errorf("room %s: id %q must be lower case letters, digits, '.', '_' or '-'", uuid, r.ID))
 		}
+		if normalize(r.ID) == "all" {
+			errs = append(errs, fmt.Errorf("room %s: the id %q means every device", uuid, r.ID))
+		}
 		if roomIDs[r.ID] {
 			errs = append(errs, fmt.Errorf("room id %q is used twice", r.ID))
 		}
@@ -115,6 +118,9 @@ func (o *Overlay) validate() error {
 		if d.ID != "" {
 			if !idPattern.MatchString(d.ID) {
 				errs = append(errs, fmt.Errorf("device %s: id %q must be lower case letters, digits, '.', '_' or '-'", uuid, d.ID))
+			}
+			if normalize(d.ID) == "all" {
+				errs = append(errs, fmt.Errorf("device %s: the id %q means every device", uuid, d.ID))
 			}
 			if devIDs[d.ID] {
 				errs = append(errs, fmt.Errorf("device id %q is used twice", d.ID))

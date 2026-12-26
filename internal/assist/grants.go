@@ -110,6 +110,48 @@ func (g *grants) issue(kind, email string, ttl time.Duration) (string, error) {
 	return t, g.update(func(all map[string]grant) { all[hashToken(t)] = v })
 }
 
+var errUnknownToken = errors.New("unknown or revoked token")
+
+// refresh issues an access token for a refresh token. Both happen in one step, so a token that is
+// being revoked cannot issue one more.
+func (g *grants) refresh(token string, allowed func(email string) bool) (string, error) {
+	access, found := randomToken(), false
+	err := g.update(func(all map[string]grant) {
+		v, ok := all[hashToken(token)]
+		if found = ok && v.Kind == grantRefresh && allowed(v.Email); found {
+			now := g.now().UTC()
+			all[hashToken(access)] = grant{Kind: grantAccess, Email: v.Email, Created: now, Expires: now.Add(accessTTL)}
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", errUnknownToken
+	}
+	return access, nil
+}
+
+// keepOnly deletes the grants of everyone who is not allowed.
+func (g *grants) keepOnly(allowed func(email string) bool) error {
+	g.mu.Lock()
+	stale := false
+	for _, v := range g.all {
+		stale = stale || !allowed(v.Email)
+	}
+	g.mu.Unlock()
+	if !stale {
+		return nil
+	}
+	return g.update(func(all map[string]grant) {
+		for h, v := range all {
+			if !allowed(v.Email) {
+				delete(all, h)
+			}
+		}
+	})
+}
+
 // lookup returns whose token it is; ok is false for an unknown, expired or wrong-kind token.
 func (g *grants) lookup(kind, token string) (email string, ok bool) {
 	if token == "" {

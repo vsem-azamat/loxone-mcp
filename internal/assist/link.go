@@ -2,6 +2,7 @@ package assist
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -22,7 +23,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		s.errorPage(w, http.StatusBadRequest, "This is not a valid request to link Google Home.")
 		return
 	}
-	s.startSignIn(w, r, &linkRequest{redirectURI: q.Get("redirect_uri"), state: q.Get("state")})
+	s.startSignIn(w, r, &linkRequest{RedirectURI: q.Get("redirect_uri"), State: q.Get("state")})
 }
 
 // consent answers the consent page with an authorization code.
@@ -31,16 +32,16 @@ func (s *Server) consent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	take(s, s.sessions, cookie(r)) // a consent page is answered once
-	setCookie(w, "", -time.Second)
+	take(s, s.sessions, cookie(r, sessionCookie)) // a consent page is answered once
+	setCookie(w, sessionCookie, "", -time.Second)
 	if l.link == nil {
 		s.errorPage(w, http.StatusBadRequest, "There is no request to link Google Home.")
 		return
 	}
-	answer := url.Values{"state": {l.link.state}}
+	answer := url.Values{"state": {l.link.State}}
 	if r.PostFormValue("answer") == "allow" {
 		code := randomToken()
-		c := authCode{expires: s.now().Add(loginTTL), email: l.email, redirectURI: l.link.redirectURI}
+		c := authCode{expires: s.now().Add(loginTTL), email: l.email, redirectURI: l.link.RedirectURI}
 		if !put(s, s.codes, code, c, s.codeExpired) {
 			s.errorPage(w, http.StatusServiceUnavailable, "Too many requests. Try again in a few minutes.")
 			return
@@ -49,7 +50,7 @@ func (s *Server) consent(w http.ResponseWriter, r *http.Request) {
 	} else {
 		answer.Set("error", "access_denied")
 	}
-	http.Redirect(w, r, l.link.redirectURI+"?"+answer.Encode(), http.StatusSeeOther)
+	http.Redirect(w, r, l.link.RedirectURI+"?"+answer.Encode(), http.StatusSeeOther)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -77,7 +78,8 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := map[string]any{"token_type": "Bearer", "expires_in": int(accessTTL / time.Second)}
-	var email string
+	var access string
+	var err error
 	switch r.PostForm.Get("grant_type") {
 	case "authorization_code":
 		c, ok := take(s, s.codes, r.PostForm.Get("code"))
@@ -85,18 +87,17 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			refuse(http.StatusBadRequest, "invalid_grant")
 			return
 		}
-		email = c.email
-		refresh, err := s.grants.issue(grantRefresh, email, 0)
-		if err != nil {
-			s.log.Error("token not issued", "err", err.Error())
-			refuse(http.StatusInternalServerError, "server_error")
-			return
+		var refresh string
+		if refresh, err = s.grants.issue(grantRefresh, c.email, 0); err == nil {
+			access, err = s.grants.issue(grantAccess, c.email, accessTTL)
 		}
-		answer["refresh_token"] = refresh
-		s.log.Info("google home linked", "email", email)
+		if err == nil {
+			answer["refresh_token"] = refresh
+			s.log.Info("google home linked", "email", c.email)
+		}
 	case "refresh_token":
-		var ok bool
-		if email, ok = s.grants.lookup(grantRefresh, r.PostForm.Get("refresh_token")); !ok || !s.cfg.allowed(email) {
+		access, err = s.grants.refresh(r.PostForm.Get("refresh_token"), s.cfg.allowed)
+		if errors.Is(err, errUnknownToken) {
 			refuse(http.StatusBadRequest, "invalid_grant")
 			return
 		}
@@ -104,7 +105,6 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
-	access, err := s.grants.issue(grantAccess, email, accessTTL)
 	if err != nil {
 		s.log.Error("token not issued", "err", err.Error())
 		refuse(http.StatusInternalServerError, "server_error")

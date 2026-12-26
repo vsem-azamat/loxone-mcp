@@ -103,7 +103,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "logout:", err)
 			return 1
 		}
-		fmt.Fprintln(stdout, "token revoked")
+		fmt.Fprintln(stdout, "token revoked in", cfg.stateDir)
 		return 0
 	case "assist":
 		return runAssist(ctx, cfg, log)
@@ -232,7 +232,8 @@ func runAssist(ctx context.Context, cfg config, log *slog.Logger) int {
 		log.Error("cannot start", "err", err.Error())
 		return 1
 	}
-	srv, stop, err := startServer(ctx, cfg, log)
+	// the connection outlives the signal, so that running writes can finish
+	srv, stop, err := startServer(context.WithoutCancel(ctx), cfg, log)
 	if err != nil {
 		log.Error("cannot start", "err", err.Error())
 		return 1

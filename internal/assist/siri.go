@@ -22,32 +22,34 @@ func (s *Server) siriPage(w http.ResponseWriter, r *http.Request) {
 	s.showKeys(w, l, "")
 }
 
-func (s *Server) showKeys(w http.ResponseWriter, l login, key string) {
+func (s *Server) showKeys(w http.ResponseWriter, l session, key string) {
 	s.page(w, http.StatusOK, "siri", map[string]any{
 		"Email": l.email, "Form": l.form, "Key": key, "URL": s.cfg.PublicURL, "Count": s.grants.count(grantSiri, l.email),
+		"Links": s.grants.count(grantRefresh, l.email),
 	})
 }
 
-// siriKeys creates a key or revokes all keys of the signed-in person.
+// siriKeys creates a key, revokes all keys or unlinks Google Home for the signed-in person.
 func (s *Server) siriKeys(w http.ResponseWriter, r *http.Request) {
 	l, ok := s.formSession(w, r)
 	if !ok {
 		return
 	}
 	key := ""
+	n := 1
 	var err error
-	switch r.PostFormValue("do") {
+	do := r.PostFormValue("do")
+	switch do {
 	case "create":
 		if s.grants.count(grantSiri, l.email) >= maxSiriKeys {
 			s.errorPage(w, http.StatusConflict, "You have too many keys. Revoke them first.")
 			return
 		}
 		key, err = s.grants.issue(grantSiri, l.email, 0)
-		s.log.Info("siri key created", "email", l.email)
 	case "revoke":
-		var n int
 		n, err = s.grants.revoke(l.email, grantSiri)
-		s.log.Info("siri keys revoked", "email", l.email, "count", n)
+	case "unlink":
+		n, err = s.grants.revoke(l.email, grantAccess, grantRefresh)
 	default:
 		s.errorPage(w, http.StatusBadRequest, "Unknown request.")
 		return
@@ -57,6 +59,7 @@ func (s *Server) siriKeys(w http.ResponseWriter, r *http.Request) {
 		s.errorPage(w, http.StatusInternalServerError, "The keys could not be saved.")
 		return
 	}
+	s.log.Info("keys changed", "do", do, "email", l.email, "count", n)
 	s.showKeys(w, l, key)
 }
 
@@ -101,10 +104,15 @@ func (s *Server) siriCommand(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "The shortcut's request body is not right: "+err.Error())
 		return
 	}
-	done, err := inTime(r.Context(), s.log, run)
+	if !s.home.Connected() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprintln(w, "Not done: the home is not connected right now.")
+		return
+	}
+	done, err := s.inTime(r.Context(), run)
 	switch {
 	case !done:
-		fmt.Fprintln(w, "Sent; the home has not confirmed it yet.")
+		fmt.Fprintln(w, notConfirmed)
 	case err != nil:
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		fmt.Fprintln(w, "Not done: "+err.Error())
@@ -114,8 +122,24 @@ func (s *Server) siriCommand(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintln(w, "Not done: "+failed)
 			return
 		}
+		if !confirmed(out) {
+			fmt.Fprintln(w, notConfirmed)
+			return
+		}
 		fmt.Fprintln(w, "Done: "+names(out)+".")
 	}
+}
+
+const notConfirmed = "The home has not confirmed it yet; check in a moment."
+
+// confirmed reports whether the home published the new state of every device it was sent for.
+func confirmed(o *server.Outcome) bool {
+	for _, r := range o.Results {
+		if r.Confirmed != nil && !*r.Confirmed {
+			return false
+		}
+	}
+	return true
 }
 
 func decode(r io.Reader, v any) error {

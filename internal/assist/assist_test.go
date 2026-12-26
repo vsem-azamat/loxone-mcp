@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +54,13 @@ const (
 	moods    = "10000000-0000-0001-ffff0000000000a3"
 	active   = "10000000-0000-0001-ffff0000000000a2"
 	position = "20000000-0000-0001-ffff0000000000a4"
+	down     = "20000000-0000-0001-ffff0000000000a3"
+	target   = "20000000-0000-0001-ffff0000000000aa"
+	output   = "50000000-0000-0001-ffff0000000000a2"
+	room     = "30000000-0000-0001-ffff0000000000a2"
+	setpoint = "30000000-0000-0001-ffff0000000000a3"
+	mode     = "30000000-0000-0001-ffff0000000000a7"
+	current  = "30000000-0000-0001-ffff0000000000ab"
 
 	redirect = "https://oauth-redirect.googleusercontent.com/r/test-project"
 	owner    = "owner@gmail.com"
@@ -64,6 +73,10 @@ type env struct {
 	logs   *bytes.Buffer
 	sent   chan string
 	dir    string
+	as     *assist.Server
+	ms     *fakems.Server
+	quiet  atomic.Bool // the Miniserver takes commands without publishing a state
+	slow   atomic.Bool // the Miniserver takes a second for a command
 }
 
 // fakeGoogle is Google's sign-in: its token endpoint answers with the claims of the test.
@@ -98,17 +111,32 @@ func newGoogle(t *testing.T) *fakeGoogle {
 func setup(t *testing.T) *env {
 	t.Helper()
 	e := &env{google: newGoogle(t), logs: &bytes.Buffer{}, sent: make(chan string, 50), dir: t.TempDir()}
-	ms := fakems.New(map[string]float64{position: 0.25}, map[string]string{
+	ms := fakems.New(map[string]float64{position: 0.25, room: 20.5, setpoint: 19.5, current: 1}, map[string]string{
 		moods: `[{"name":"Bright","id":777},{"name":"Off","id":778}]`, active: "[777]",
 	})
+	e.ms = ms
 	t.Cleanup(ms.Close)
 	ms.SetEffect(func(uuid, cmd string) (map[string]float64, map[string]string, int) {
 		e.sent <- uuid[:18] + " " + cmd
-		if cmd == "changeTo/778" {
-			return nil, map[string]string{active: "[778]"}, 0
+		if e.slow.Load() {
+			time.Sleep(time.Second)
 		}
-		if cmd == "FullDown" {
-			return map[string]float64{position: 1}, nil, 0
+		if e.quiet.Load() {
+			return nil, nil, 0
+		}
+		switch parts := strings.Split(cmd, "/"); {
+		case cmd == "changeTo/778":
+			return nil, map[string]string{active: "[778]"}, 0
+		case cmd == "FullDown":
+			return map[string]float64{position: 0.25, down: 1, target: 1}, nil, 0
+		case strings.HasPrefix(uuid, blind[:18]):
+			return map[string]float64{position: 0.25, down: 0}, nil, 0
+		case parts[0] == "override":
+			id, _ := strconv.ParseFloat(parts[1], 64)
+			temperature, _ := strconv.ParseFloat(parts[3], 64)
+			return map[string]float64{mode: id, setpoint: temperature}, nil, 0
+		case uuid == fan:
+			return map[string]float64{output: 1}, nil, 0
 		}
 		return nil, nil, 0
 	})
@@ -127,6 +155,11 @@ func setup(t *testing.T) *env {
 	done := make(chan struct{})
 	go func() { _ = client.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
+	wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
+	defer wcancel()
+	if err := client.WaitReady(wctx); err != nil {
+		t.Fatal(err)
+	}
 
 	write := func(name, text string) string {
 		p := filepath.Join(e.dir, name)
@@ -152,6 +185,7 @@ google_home: {project_id: test-project, client_id: home-id, client_secret_file: 
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.as = as
 	e.ts.Config.Handler = as.Handler()
 	e.ts.StartTLS()
 	t.Cleanup(e.ts.Close)
@@ -398,7 +432,7 @@ func TestSyncAndQuery(t *testing.T) {
 	if get(light, "on") != true || get(blind, "openPercent") != 75.0 {
 		t.Errorf("states %v", st)
 	}
-	if get(smoke, "errorCode") != "deviceNotFound" || get(climate, "status") != "OFFLINE" {
+	if get(smoke, "errorCode") != "deviceNotFound" || get(climate, "thermostatTemperatureSetpoint") != 19.5 || get(climate, "thermostatMode") != "heat" {
 		t.Errorf("states %v", st)
 	}
 }
@@ -419,6 +453,8 @@ func TestExecute(t *testing.T) {
 		{fan, "SetFanSpeed", `{"fanSpeed":"0"}`, "ERROR", "actionNotAvailable", ""},
 		{fan, "OnOff", `{"on":false}`, "ERROR", "functionNotSupported", ""},
 		{climate, "ThermostatTemperatureSetpoint", `{"thermostatTemperatureSetpoint":30}`, "ERROR", "valueOutOfRange", ""},
+		{climate, "ThermostatSetMode", `{"thermostatMode":"heat"}`, "SUCCESS", "", ""},
+		{climate, "ThermostatSetMode", `{"thermostatMode":"cool"}`, "ERROR", "functionNotSupported", ""},
 		{climate, "ThermostatSetMode", `{"thermostatMode":"off"}`, "ERROR", "functionNotSupported", ""},
 		{blind, "OpenClose", `{"openPercent":140}`, "ERROR", "valueOutOfRange", ""},
 		{readOnly, "OnOff", `{"on":true}`, "ERROR", "deviceNotFound", ""},
@@ -489,5 +525,199 @@ func TestSiri(t *testing.T) {
 	}
 	if status, _ := call(key, "lights", `{"target":"all","action":"off"}`); status != 401 {
 		t.Errorf("revoked key works: %d", status)
+	}
+}
+
+func (e *env) execute(t *testing.T, access, commands string) []any {
+	t.Helper()
+	p, status := e.intent(t, access, "EXECUTE", `{"commands":[`+commands+`]}`)
+	if status != http.StatusOK {
+		t.Fatalf("execute: %d", status)
+	}
+	return p["commands"].([]any)
+}
+
+func command(device string, execution ...string) string {
+	return `{"devices":[{"id":"` + device + `"}],"execution":[` + strings.Join(execution, ",") + `]}`
+}
+
+func exec(name, params string) string {
+	return `{"command":"action.devices.commands.` + name + `","params":` + params + `}`
+}
+
+func TestSetTheHeatTo(t *testing.T) {
+	e := setup(t)
+	access, _ := e.link(t)
+	r := e.execute(t, access, command(climate,
+		exec("ThermostatSetMode", `{"thermostatMode":"heat"}`),
+		exec("ThermostatTemperatureSetpoint", `{"thermostatTemperatureSetpoint":21}`)))[0].(map[string]any)
+	states, _ := r["states"].(map[string]any)
+	if r["status"] != "SUCCESS" || states["thermostatTemperatureSetpoint"] != 21.0 {
+		t.Fatalf("%v", r)
+	}
+	if sent := <-e.sent; !strings.HasPrefix(sent, "30000000-0000-0001 override/") {
+		t.Fatalf("sent %q", sent)
+	}
+}
+
+func TestMovingBlindReportsItsTarget(t *testing.T) {
+	e := setup(t)
+	access, _ := e.link(t)
+	r := e.execute(t, access, command(blind, exec("OpenClose", `{"openPercent":0}`)))[0].(map[string]any)
+	states, _ := r["states"].(map[string]any)
+	if states["openPercent"] != 75.0 || states["targetOpenPercent"] != 0.0 || states["isRunning"] != true {
+		t.Fatalf("%v", r)
+	}
+}
+
+func TestCommandsOfOneDeviceKeepTheirOrder(t *testing.T) {
+	e := setup(t)
+	access, _ := e.link(t)
+	r := e.execute(t, access, command(blind, exec("OpenClose", `{"openPercent":40}`))+","+
+		command(light, exec("OnOff", `{"on":false}`))+","+
+		command(blind, exec("RotateAbsolute", `{"rotationPercent":100}`)))
+	if len(r) != 2 {
+		t.Fatalf("%v", r)
+	}
+	var blinds []string
+	for range 3 {
+		if sent := <-e.sent; strings.HasPrefix(sent, blind[:18]) {
+			blinds = append(blinds, sent[19:])
+		}
+	}
+	if strings.Join(blinds, " ") != "manualPosition/60 manualLamelle/0" {
+		t.Fatalf("order %v", blinds)
+	}
+}
+
+func (e *env) siriKey(t *testing.T) (key, formValue string) {
+	t.Helper()
+	e.signIn(t, e.web, e.ts.URL+"/siri")
+	_, page := do(t, e.web, "GET", e.ts.URL+"/siri", nil, "")
+	formValue = formToken.FindStringSubmatch(page)[1]
+	_, page = do(t, e.web, "POST", e.ts.URL+"/siri/keys", form, url.Values{"form": {formValue}, "do": {"create"}}.Encode())
+	return regexp.MustCompile(`<code>([\w-]{43})</code>`).FindStringSubmatch(page)[1], formValue
+}
+
+func (e *env) lightsOff(t *testing.T, key string) (int, string) {
+	t.Helper()
+	res, text := do(t, e.ts.Client(), "POST", e.ts.URL+"/siri/lights", map[string]string{"Authorization": "Bearer " + key}, `{"target":"all","action":"off"}`)
+	return res.StatusCode, text
+}
+
+func TestUnconfirmedIsNotDone(t *testing.T) {
+	e := setup(t)
+	access, _ := e.link(t)
+	key, _ := e.siriKey(t)
+	e.quiet.Store(true)
+	r := e.execute(t, access, command(light, exec("OnOff", `{"on":false}`)))[0].(map[string]any)
+	if r["status"] != "PENDING" || r["states"] != nil {
+		t.Errorf("google: %v", r)
+	}
+	if status, text := e.lightsOff(t, key); status != http.StatusOK || !strings.Contains(text, "not confirmed") {
+		t.Errorf("siri: %d %s", status, text)
+	}
+}
+
+func TestDisconnectedHome(t *testing.T) {
+	e := setup(t)
+	access, _ := e.link(t)
+	key, _ := e.siriKey(t)
+	e.intent(t, access, "SYNC", "") // the map is loaded
+	e.ms.DropConnections()
+	e.ms.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	status, text := 0, ""
+	for status != http.StatusServiceUnavailable && time.Now().Before(deadline) {
+		status, text = e.lightsOff(t, key)
+	}
+	if status != http.StatusServiceUnavailable || !strings.HasPrefix(text, "Not done") {
+		t.Fatalf("siri: %d %s", status, text)
+	}
+	start := time.Now()
+	r := e.execute(t, access, command(light, exec("OnOff", `{"on":false}`)))[0].(map[string]any)
+	if r["status"] != "OFFLINE" || time.Since(start) > 6*time.Second {
+		t.Fatalf("google: %v after %s", r, time.Since(start))
+	}
+}
+
+func TestStopWaitsForRunningWrites(t *testing.T) {
+	e := setup(t)
+	access, _ := e.link(t)
+	e.intent(t, access, "SYNC", "")
+	e.slow.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() { _ = e.as.Run(ctx); close(stopped) }()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, e.ts.URL+"/google/fulfillment",
+			strings.NewReader(`{"inputs":[{"intent":"action.devices.EXECUTE","payload":{"commands":[`+command(light, exec("OnOff", `{"on":false}`))+`]}}]}`))
+		req.Header.Set("Authorization", "Bearer "+access)
+		if res, err := e.ts.Client().Do(req); err == nil {
+			res.Body.Close()
+		}
+	}()
+	<-e.sent // the write runs
+	cancel()
+	select {
+	case <-stopped:
+		t.Fatal("stopped while a write was running")
+	case <-time.After(300 * time.Millisecond):
+	}
+	<-stopped
+	<-answered
+}
+
+func TestUnlinkAndRemovedAddress(t *testing.T) {
+	e := setup(t)
+	access, refresh := e.link(t)
+	key, formValue := e.siriKey(t)
+	res, _ := do(t, e.web, "POST", e.ts.URL+"/siri/keys", form, url.Values{"form": {formValue}, "do": {"unlink"}}.Encode())
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("unlink: %d", res.StatusCode)
+	}
+	if _, status := e.intent(t, access, "SYNC", ""); status != http.StatusUnauthorized {
+		t.Errorf("access token works after unlinking: %d", status)
+	}
+	if _, status := e.token(t, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}); status != http.StatusBadRequest {
+		t.Errorf("refresh token works after unlinking: %d", status)
+	}
+	if status, _ := e.lightsOff(t, key); status != http.StatusOK {
+		t.Errorf("unlinking Google Home ended the Siri key: %d", status)
+	}
+
+	// restarting without the address deletes its tokens
+	p := filepath.Join(e.dir, "assist.yaml")
+	b, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, bytes.Replace(b, []byte("Owner@gmail.com, "), nil, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := assist.LoadConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assist.New(cfg, nil, e.dir, slog.New(slog.DiscardHandler), assist.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(e.dir, "grants.json")); string(b) != "{}" {
+		t.Errorf("grants of a removed address are kept: %s", b)
+	}
+}
+
+func TestStrangersCannotBlockTheSignIn(t *testing.T) {
+	e := setup(t)
+	stranger := e.browser()
+	for range 1500 {
+		if res, _ := do(t, stranger, "GET", e.ts.URL+"/siri", nil, ""); res.StatusCode != http.StatusSeeOther {
+			t.Fatalf("%d", res.StatusCode)
+		}
+	}
+	e.siriKey(t)
+	long := authorizeURL(e, "home-id", redirect) + strings.Repeat("x", 5000)
+	if res, _ := do(t, e.web, "GET", strings.Replace(long, "response_type=code", "", 1), nil, ""); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("an oversized request: %d", res.StatusCode)
 	}
 }

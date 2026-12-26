@@ -5,15 +5,16 @@ import "math"
 // Reading is the current state of a device in typed form; a nil field is not known or does not
 // apply to the device.
 type Reading struct {
-	On        *bool
-	Closed    *float64 // blinds: percent, 0 = open
-	Slats     *float64 // blinds: percent, 0 = horizontal
-	Moving    bool
-	Room      *float64 // climate, °C
-	Target    *float64 // climate, °C
-	Humidity  *float64
-	Direction string // climate: heating, cooling or ""
-	Option    *int   // the selected output of an option device, 0 = all off
+	On           *bool
+	Closed       *float64 // blinds: percent, 0 = open
+	Slats        *float64 // blinds: percent, 0 = horizontal
+	ClosedTarget *float64 // blinds: where a moving blind goes, percent
+	Moving       bool
+	Room         *float64 // climate, °C
+	Target       *float64 // climate, °C
+	Humidity     *float64
+	Direction    string // climate: heating, cooling or ""
+	Option       *int   // the selected output of an option device, 0 = all off
 }
 
 // Read returns the current state of a device.
@@ -38,7 +39,7 @@ func (s States) Read(d *Device) Reading {
 			r.On = &on
 		}
 	case KindBlind:
-		r.Closed = number("position", 100)
+		r.Closed, r.ClosedTarget = number("position", 100), number("targetPosition", 100)
 		if d.HasSlats() {
 			r.Slats = number("shadePosition", 100)
 		}

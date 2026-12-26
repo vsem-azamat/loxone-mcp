@@ -66,8 +66,11 @@ const (
 	errRange        = googleError("valueOutOfRange")
 	errUnsupported  = googleError("functionNotSupported")
 	errNotAvailable = googleError("actionNotAvailable")
-	errTooMany      = googleError("protocolError")
+	errTooMany      = googleError("hardError")
 )
+
+// errPending is a command the Miniserver took but has not confirmed.
+var errPending = errors.New("not confirmed yet")
 
 // fulfillment answers Google's intents: which devices there are, their state, and commands.
 func (s *Server) fulfillment(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +100,9 @@ func (s *Server) fulfillment(w http.ResponseWriter, r *http.Request) {
 	answer := func(payload map[string]any) {
 		writeJSON(w, http.StatusOK, map[string]any{"requestId": req.RequestID, "payload": payload})
 	}
-	st, err := s.home.View(ctx)
+	vctx, cancel := context.WithTimeout(ctx, answerWithin)
+	defer cancel()
+	st, err := s.home.View(vctx) // the last known map when the home is not connected
 	if err != nil {
 		answer(map[string]any{"errorCode": string(errOffline), "status": "ERROR"})
 		return
@@ -119,26 +124,27 @@ func (s *Server) fulfillment(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(map[string]any{"devices": states})
 	case "action.devices.EXECUTE":
-		type job struct {
-			id        string
-			execution []googleExecution
-		}
-		var jobs []job
+		// one device's commands run in order, different devices at the same time
+		var ids []string
+		jobs := map[string][]googleExecution{}
 		total := 0
 		for _, c := range in.Payload.Commands {
 			for _, d := range c.Devices {
-				jobs = append(jobs, job{d.ID, c.Execution})
-				total += len(c.Execution)
+				if _, seen := jobs[d.ID]; !seen {
+					ids = append(ids, d.ID)
+				}
+				jobs[d.ID] = append(jobs[d.ID], c.Execution...)
+				total += max(1, len(c.Execution))
 			}
 		}
 		if total > maxExecutions {
 			answer(map[string]any{"errorCode": string(errTooMany), "status": "ERROR"})
 			return
 		}
-		results := make([]map[string]any, len(jobs))
+		results := make([]map[string]any, len(ids))
 		var wg sync.WaitGroup
-		for i, j := range jobs {
-			wg.Go(func() { results[i] = s.executeGoogle(ctx, st, email, j.id, j.execution) })
+		for i, id := range ids {
+			wg.Go(func() { results[i] = s.executeGoogle(ctx, st, email, id, jobs[id]) })
 		}
 		wg.Wait()
 		answer(map[string]any{"commands": results})
@@ -218,7 +224,7 @@ func describe(d *home.Device) map[string]any {
 		"willReportState": false, "attributes": attributes,
 		"deviceInfo": map[string]any{"manufacturer": "Loxone", "model": d.Type},
 	}
-	if !d.Room.Hidden {
+	if !d.Room.Hidden && d.Room.UUID != "" {
 		out["roomHint"] = d.Room.Name
 	}
 	return out
@@ -258,6 +264,9 @@ func googleStates(st home.States, d *home.Device) (states map[string]any, known 
 		}
 		out["openPercent"] = math.Round(100 - *r.Closed)
 		out["isRunning"] = r.Moving
+		if r.Moving && r.ClosedTarget != nil {
+			out["targetOpenPercent"] = math.Round(100 - *r.ClosedTarget)
+		}
 		if r.Slats != nil {
 			out["rotationPercent"] = math.Round(100 - *r.Slats)
 		}
@@ -265,11 +274,7 @@ func googleStates(st home.States, d *home.Device) (states map[string]any, known 
 		if r.Room == nil || r.Target == nil {
 			return nil, false
 		}
-		mode := "heat"
-		if r.Direction == "cooling" {
-			mode = "cool"
-		}
-		out["thermostatMode"] = mode
+		out["thermostatMode"] = thermostatMode(r)
 		out["thermostatTemperatureAmbient"] = *r.Room
 		out["thermostatTemperatureSetpoint"] = *r.Target
 		if r.Humidity != nil {
@@ -279,7 +284,12 @@ func googleStates(st home.States, d *home.Device) (states map[string]any, known 
 		if r.Option == nil {
 			return nil, false
 		}
-		out["currentFanSpeedSetting"] = strconv.Itoa(*r.Option)
+		// off, or a speed that is not offered, has no name in Google's list
+		for _, o := range d.AllowedOptions() {
+			if o.ID == *r.Option {
+				out["currentFanSpeedSetting"] = strconv.Itoa(o.ID)
+			}
+		}
 	default:
 		if r.On == nil {
 			return nil, false
@@ -287,6 +297,13 @@ func googleStates(st home.States, d *home.Device) (states map[string]any, known 
 		out["on"] = *r.On
 	}
 	return out, true
+}
+
+func thermostatMode(r home.Reading) string {
+	if r.Direction == "cooling" {
+		return "cool"
+	}
+	return "heat"
 }
 
 // executeGoogle runs the commands for one device in order and returns its result.
@@ -311,18 +328,24 @@ func (s *Server) executeGoogle(ctx context.Context, st home.States, email, id st
 	if !s.home.Connected() {
 		return fail(errOffline)
 	}
-	done, err := inTime(ctx, s.log, func(ctx context.Context) error {
+	done, err := s.inTime(ctx, func(ctx context.Context) error {
+		var pending error
 		for _, e := range execution {
-			if err := s.runGoogle(ctx, st, "google-home:"+email, d, e); err != nil {
+			err := s.runGoogle(ctx, st, "google-home:"+email, d, e)
+			if errors.Is(err, errPending) {
+				pending = err
+				continue
+			}
+			if err != nil {
 				return err
 			}
 		}
-		return nil
+		return pending
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errPending) {
 		return fail(err)
 	}
-	if !done {
+	if !done || err != nil {
 		out["status"] = "PENDING"
 		return out
 	}
@@ -389,6 +412,8 @@ func (s *Server) runGoogle(ctx context.Context, st home.States, client string, d
 			return errRange
 		}
 		return result(s.home.SetClimate(ctx, client, server.ClimateInput{Target: d.ID, Action: "temperature", Temperature: p.Setpoint}))
+	case command == "ThermostatSetMode" && d.Kind == home.KindClimate && p.ThermostatMode == thermostatMode(st.Read(d)):
+		return nil // "set the heat to 21" sends the mode first; the controller chooses it itself
 	case command == "SetFanSpeed" && d.Kind == home.KindOption && p.FanSpeed != "":
 		return result(s.home.SetDevice(ctx, client, server.DeviceInput{Device: d.ID, Action: "select", Option: p.FanSpeed}))
 	default:
@@ -402,6 +427,9 @@ func result(o *server.Outcome, err error) error {
 	}
 	if msg := failures(o); msg != "" {
 		return errors.New(msg)
+	}
+	if !confirmed(o) {
+		return errPending
 	}
 	return nil
 }

@@ -16,8 +16,8 @@ var pages = template.Must(template.New("").Parse(`
 <p>Allow it only if you started this in your own Google Home app just now.</p>
 <form method="post" action="/oauth/consent"><input type="hidden" name="form" value="{{.Form}}">
 <button name="answer" value="allow">Allow and link</button><button name="answer" value="deny">Cancel</button></form>{{end}}
-{{define "siri"}}{{template "head"}}<h1>Siri key</h1>
-<p>Signed in as <b>{{.Email}}</b>. Active keys: {{.Count}}.</p>
+{{define "siri"}}{{template "head"}}<h1>Siri keys</h1>
+<p>Signed in as <b>{{.Email}}</b>. Active keys: {{.Count}}. Google Home links: {{.Links}}.</p>
 {{if .Key}}<p>Your new key. It is shown only now; put it into your shortcuts and nowhere else:</p><code>{{.Key}}</code>
 <h2>A shortcut</h2><ol><li>Shortcuts app: new shortcut, action <b>Get Contents of URL</b>.</li>
 <li>URL: <code>{{.URL}}/siri/lights</code></li>
@@ -26,7 +26,7 @@ var pages = template.Must(template.New("").Parse(`
 <li>Name it as you will say it, for example "Lights off".</li></ol>
 <p>Other addresses: /siri/blinds, /siri/climate, /siri/device.</p>{{end}}
 <form method="post" action="/siri/keys"><input type="hidden" name="form" value="{{.Form}}">
-<button name="do" value="create">Create a key</button>{{if .Count}}<button name="do" value="revoke">Revoke all my keys</button>{{end}}</form>{{end}}
+<button name="do" value="create">Create a key</button>{{if .Count}}<button name="do" value="revoke">Revoke all my keys</button>{{end}}{{if .Links}}<button name="do" value="unlink">Unlink Google Home</button>{{end}}</form>{{end}}
 `))
 
 func (s *Server) page(w http.ResponseWriter, status int, name string, data map[string]any) {

@@ -11,7 +11,9 @@ Every change goes through the same write path as an agent's: the same allowlist,
 
 People sign in with Google; only the addresses in `sign_in.emails` are accepted, and only when Google vouches for the address (gmail.com, or the account's own Workspace domain). Removing an address and restarting ends its access at once, whatever tokens it holds.
 
-Issued tokens are random strings; `grants.json` in the state directory holds only their hashes. Google's access tokens last one hour, its refresh tokens and the Siri keys until they are revoked. Unlinking in the Google Home app revokes that person's Google tokens.
+Issued tokens are random strings; `grants.json` in the state directory holds only their hashes. Google's access tokens last one hour, its refresh tokens and the Siri keys until they are revoked. Unlinking in the Google Home app, or at `<public_url>/siri`, revokes that person's Google tokens. The tokens of an address that is no longer listed are deleted at the next start.
+
+`assist` has its own token on the Miniserver. To revoke it, stop the server and run `LOXONE_STATE_DIR=<its state directory> loxone-mcp logout`.
 
 ## Configuration
 
@@ -29,13 +31,13 @@ The integration stays in testing; it is not submitted for certification.
 
 What Google Home gets: writable lights (on and off), blinds (position, slats, stop), room climate (a temperature, held for 240 minutes like the `temperature` action of `set_climate`), switches, and option devices tagged `ventilation` as a fan with the allowed speeds. `google_home: false` in the overlay keeps a device out. Smoke alarms, the intercom and read-only devices are never offered. After a change of devices or names say "Hey Google, sync my devices".
 
-State changes made elsewhere are not pushed to Google (no Report State); the app asks for the state when it is opened. A thermostat cannot be switched off or to another mode.
+State changes made elsewhere are not pushed to Google (no Report State); the app asks for the state when it is opened. A thermostat cannot be switched off or to another mode; the controller chooses between heating and cooling.
 
-An answer waits up to 4 seconds for the Miniserver; a command that takes longer is reported as pending and still runs to its end.
+An answer waits up to 4 seconds for the Miniserver; a command that takes longer, or that the Miniserver took without publishing a new state, is reported as pending. It still runs to its end, also when the server is stopped (up to 15 seconds).
 
 ## Siri Shortcuts
 
-Each person opens `<public_url>/siri`, signs in and creates a key, which is shown once. The same page revokes all keys of that person. A shortcut is one action, *Get Contents of URL*:
+Each person opens `<public_url>/siri`, signs in and creates a key, which is shown once. The same page revokes all keys of that person and unlinks their Google Home. A shortcut is one action, *Get Contents of URL*:
 
 - URL `<public_url>/siri/lights`, `/siri/blinds`, `/siri/climate` or `/siri/device`; method `POST`; header `Authorization: Bearer <key>`;
 - a JSON body with the arguments of the tool of that name (`set_lights`, `set_blinds`, `set_climate`, `set_device`; see [tools](tools.md)), for example `{"target": "all", "action": "off"}` or `{"target": "bedroom", "action": "close"}`.
