@@ -16,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/vsem-azamat/loxone-mcp/internal/assist"
 	"github.com/vsem-azamat/loxone-mcp/internal/home"
 	"github.com/vsem-azamat/loxone-mcp/internal/loxone"
 	"github.com/vsem-azamat/loxone-mcp/internal/server"
@@ -29,6 +30,7 @@ const usage = `loxone-mcp: an MCP server (stdio) for a Loxone Miniserver.
 
 Usage:
   loxone-mcp [serve]       run the MCP server on stdin/stdout
+  loxone-mcp assist        run the HTTPS side for Google Home and Siri Shortcuts (docs/assistants.md)
   loxone-mcp check         connect, build the home map and report it (no changes)
   loxone-mcp overlay-init  print an overlay skeleton generated from the live structure file
   loxone-mcp logout        revoke the cached token on the Miniserver and delete it
@@ -40,7 +42,8 @@ Environment:
   LOXONE_PASSWORD   its password, used only to acquire a token (or LOXONE_PASSWORD_FILE: a file holding it)
   LOXONE_ALLOW_ADMIN  set to 1 to allow writes with an administrator account (refused by default)
   LOXONE_OVERLAY    overlay file (default $XDG_CONFIG_HOME/loxone-mcp/home.yaml)
-  LOXONE_STATE_DIR  where the token is cached (default $XDG_STATE_HOME/loxone-mcp)
+  LOXONE_STATE_DIR  where the token is cached (default $XDG_STATE_HOME/loxone-mcp, loxone-mcp-assist for assist)
+  LOXONE_ASSIST_CONFIG  configuration of assist (default $XDG_CONFIG_HOME/loxone-mcp/assist.yaml)
   LOXONE_LOG_LEVEL  debug, info (default), warn or error
 `
 
@@ -60,12 +63,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "serve", "check", "overlay-init", "logout":
+	case "serve", "assist", "check", "overlay-init", "logout":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usage)
 		return 2
 	}
-	cfg, err := loadConfig()
+	cfg, err := loadConfig(cmd)
 	if err != nil {
 		fmt.Fprintln(stderr, "loxone-mcp:", err)
 		return 2
@@ -102,6 +105,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, "token revoked")
 		return 0
+	case "assist":
+		return runAssist(ctx, cfg, log)
 	default:
 		return serve(ctx, cfg, log, stdin, stdout)
 	}
@@ -110,6 +115,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 type config struct {
 	url, user, password string
 	overlayPath         string
+	assistPath          string
 	stateDir            string
 	tokenFile           string
 	allowAdmin          bool
@@ -117,7 +123,7 @@ type config struct {
 	level               slog.Level
 }
 
-func loadConfig() (config, error) {
+func loadConfig(cmd string) (config, error) {
 	c := config{
 		url:        strings.TrimSpace(os.Getenv("LOXONE_URL")),
 		user:       os.Getenv("LOXONE_USER"),
@@ -158,6 +164,12 @@ func loadConfig() (config, error) {
 	stateDir := os.Getenv("LOXONE_STATE_DIR")
 	if stateDir == "" {
 		stateDir = filepath.Join(stateHome, "loxone-mcp")
+		if cmd == "assist" { // it runs next to serve, with a token of its own
+			stateDir += "-assist"
+		}
+	}
+	if c.assistPath = os.Getenv("LOXONE_ASSIST_CONFIG"); c.assistPath == "" {
+		c.assistPath = filepath.Join(cfgHome, "loxone-mcp", "assist.yaml")
 	}
 	c.stateDir = stateDir
 	c.tokenFile = filepath.Join(stateDir, "token.json")
@@ -180,30 +192,58 @@ func newClient(cfg config, log *slog.Logger, onStructure func(*structure.File)) 
 	})
 }
 
-func serve(ctx context.Context, cfg config, log *slog.Logger, stdin io.Reader, stdout io.Writer) int {
+// startServer connects to the Miniserver and builds the server on top of it. stop ends the
+// connection and releases the state directory.
+func startServer(ctx context.Context, cfg config, log *slog.Logger) (srv *server.Server, stop func(), err error) {
 	ov, err := home.LoadOverlay(cfg.overlayPath)
 	if err != nil {
-		log.Error("cannot start", "err", err.Error())
-		return 1
+		return nil, nil, err
 	}
 	unlock, err := lockStateDir(cfg.stateDir)
 	if err != nil {
+		return nil, nil, err
+	}
+	client := newClient(cfg, log, func(f *structure.File) { srv.SetStructure(f) })
+	srv = server.New(client, server.Options{Overlay: ov, Logger: log.With("component", "server"), Version: version, AllowAdmin: cfg.allowAdmin})
+	cctx, cancel := context.WithCancel(ctx)
+	go func() { _ = client.Run(cctx) }()
+	return srv, func() { cancel(); unlock() }, nil
+}
+
+func serve(ctx context.Context, cfg config, log *slog.Logger, stdin io.Reader, stdout io.Writer) int {
+	srv, stop, err := startServer(ctx, cfg, log)
+	if err != nil {
 		log.Error("cannot start", "err", err.Error())
 		return 1
 	}
-	defer unlock()
-	var srv *server.Server
-	client := newClient(cfg, log, func(f *structure.File) { srv.SetStructure(f) })
-	srv = server.New(client, server.Options{Overlay: ov, Logger: log.With("component", "server"), Version: version, AllowAdmin: cfg.allowAdmin})
-
-	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() { _ = client.Run(cctx) }()
-
+	defer stop()
 	log.Info("serving", "version", version, "overlay", cfg.overlayPath)
 	err = srv.MCP().Run(ctx, &mcp.IOTransport{Reader: io.NopCloser(stdin), Writer: nopWriteCloser{stdout}})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 		log.Error("server stopped", "err", err.Error())
+		return 1
+	}
+	return 0
+}
+
+func runAssist(ctx context.Context, cfg config, log *slog.Logger) int {
+	ac, err := assist.LoadConfig(cfg.assistPath)
+	if err != nil {
+		log.Error("cannot start", "err", err.Error())
+		return 1
+	}
+	srv, stop, err := startServer(ctx, cfg, log)
+	if err != nil {
+		log.Error("cannot start", "err", err.Error())
+		return 1
+	}
+	defer stop()
+	as, err := assist.New(ac, srv, cfg.stateDir, log.With("component", "assist"), assist.Options{})
+	if err == nil {
+		err = as.Run(ctx)
+	}
+	if err != nil {
+		log.Error("assistants stopped", "err", err.Error())
 		return 1
 	}
 	return 0

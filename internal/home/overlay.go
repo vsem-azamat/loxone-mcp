@@ -51,6 +51,8 @@ type DeviceOverlay struct {
 	DenyOptions []string          `yaml:"deny_options"`
 	Moods       map[string]string `yaml:"moods"` // light mood id → name
 	Unit        string            `yaml:"unit"`
+	// GoogleHome set to false keeps a writable device out of Google Home.
+	GoogleHome *bool `yaml:"google_home"`
 }
 
 // Range bounds the values a write tool accepts for a device.

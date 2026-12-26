@@ -38,6 +38,8 @@ loxone-mcp check                                           # connect and show th
 loxone-mcp serve                                           # MCP on stdin/stdout
 ```
 
+Control from phones, with Google Home and Siri Shortcuts: [docs/assistants.md](docs/assistants.md).
+
 Configuration and the overlay format: [docs/configuration.md](docs/configuration.md). Running it behind an MCP gateway, the token, and refreshing the map: [docs/operations.md](docs/operations.md).
 
 ## Development

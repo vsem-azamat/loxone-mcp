@@ -34,8 +34,9 @@ Branch from `main`, conventional commit messages (`feat:`, `fix:`, `docs:`, `cho
 | `internal/state/` | Store of the latest value of every state UUID |
 | `internal/home/` | The home map: overlay, device kinds, safety rules, name resolution, state views, command builders, overlay generator |
 | `internal/server/` | The MCP tools and the single write path with its audit record |
+| `internal/assist/` | Google Home and Siri over HTTPS: sign-in, account linking, issued tokens, fulfillment, command API |
 | `internal/fakems/` | Fake Miniserver and anonymised structure file for tests |
-| `examples/home.yaml` | Example overlay with made-up data |
+| `examples/` | Example overlay and assistants configuration with made-up data |
 | `docs/` | How it works, configuration, tools, safety, operations |
 | `scripts/repo-check.sh` | Repository policy run by `make repo` |
 | `tools/`, `tools/lint/` | Pinned development tools, run with `go tool` |

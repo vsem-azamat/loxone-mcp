@@ -76,6 +76,9 @@ linters:
       # Tests read their own fixtures, assert freely and use made-up credentials.
       - path: _test\.go$
         linters: [gosec, forcetypeassert]
+      # The assistants' test helper reads and closes every body itself.
+      - path: ^internal/assist/.*_test\.go$
+        linters: [bodyclose]
       # The fake Miniserver is test code shipped as a package so several test packages share it.
       - path: ^internal/fakems/
         linters: [gosec]
