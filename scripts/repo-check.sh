@@ -20,9 +20,9 @@ if git grep -nIiE '[0-9a-f]{12}\.dyndns\.loxonecloud\.com|loxonecloud\.com/[0-9a
   fail=1
 fi
 
-# overlays other than the example
-if git ls-files | grep -E '(^|/)home\.ya?ml$' | grep -v '^examples/'; then
-  echo "repo-check: an overlay outside examples/ is committed" >&2
+# overlays, assistants configurations and secrets other than the examples
+if git ls-files | grep -E '(^|/)(home|assist)\.ya?ml$|\.secret$' | grep -vE '^examples/[a-z]+\.yaml$'; then
+  echo "repo-check: a private configuration or secret file is committed" >&2
   fail=1
 fi
 

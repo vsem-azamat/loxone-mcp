@@ -8,7 +8,7 @@ Logs, including the audit records, go to stderr as JSON lines; a gateway that ca
 
 ## The token
 
-The first start acquires a token with the password and caches it in `<state dir>/token.json`; later starts and reconnects use the token, and it is refreshed before it expires. The token appears in the user's token list on the Miniserver under the client name `loxone-mcp`. `loxone-mcp logout` revokes it; deleting the file alone leaves it valid on the Miniserver until it expires. After a password change the cached token keeps working until it expires or is revoked; the next login uses the new password.
+The first start acquires a token with the password and caches it in `<state dir>/token.json`; later starts and reconnects use the token, and it is refreshed before it expires. The token appears in the user's token list on the Miniserver under the client name `loxone-mcp`. `loxone-mcp logout` revokes it, and prints the state directory it worked on (`assist` has [a token of its own](assistants.md#who-gets-in)); deleting the file alone leaves it valid on the Miniserver until it expires. After a password change the cached token keeps working until it expires or is revoked; the next login uses the new password.
 
 When the Miniserver rejects the credentials or blocks the client after failed logins, the server waits 5 minutes between attempts.
 

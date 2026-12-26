@@ -104,6 +104,7 @@ type Device struct {
 	Overview    bool
 	Range       *Range
 	Unit        string
+	GoogleHome  bool     // offered to Google Home when it is writable
 	Members     []string // UUIDs of the controls a group commands
 
 	options   []Option          // Radio outputs, ordered by id
@@ -273,6 +274,7 @@ func (m *Map) addDevice(c *structure.Control, ov DeviceOverlay, rooms map[string
 		Range:       ov.Range,
 		Unit:        cleanText(ov.Unit),
 		Overview:    ov.Overview == nil || *ov.Overview,
+		GoogleHome:  ov.GoogleHome == nil || *ov.GoogleHome,
 		moodNames:   map[string]string{},
 		control:     c,
 	}

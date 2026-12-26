@@ -117,8 +117,8 @@ func (s *Server) Map() *home.Map {
 	return s.hm
 }
 
-// view waits for the first connection (bounded) and returns the map and its states.
-func (s *Server) view(ctx context.Context) (home.States, error) {
+// View waits for the first connection (bounded) and returns the map and its states.
+func (s *Server) View(ctx context.Context) (home.States, error) {
 	wctx, cancel := context.WithTimeout(ctx, s.opts.ReadyWait)
 	defer cancel()
 	waitErr := s.ms.WaitReady(wctx)
@@ -181,3 +181,6 @@ func connectionInfo(st loxone.Status) map[string]any {
 	}
 	return out
 }
+
+// Connected reports whether the Miniserver is connected now.
+func (s *Server) Connected() bool { return s.ms.Status().Connected }

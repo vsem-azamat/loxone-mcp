@@ -111,7 +111,7 @@ func (s *Server) addReadTools(srv *mcp.Server) {
 }
 
 func (s *Server) overview(ctx context.Context, _ *mcp.CallToolRequest, _ overviewIn) (*mcp.CallToolResult, any, error) {
-	st, err := s.view(ctx)
+	st, err := s.View(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -180,7 +180,7 @@ func (s *Server) overview(ctx context.Context, _ *mcp.CallToolRequest, _ overvie
 }
 
 func (s *Server) listDevices(ctx context.Context, _ *mcp.CallToolRequest, in listIn) (*mcp.CallToolResult, any, error) {
-	st, err := s.view(ctx)
+	st, err := s.View(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -228,7 +228,7 @@ func (s *Server) listDevices(ctx context.Context, _ *mcp.CallToolRequest, in lis
 }
 
 func (s *Server) getDevice(ctx context.Context, _ *mcp.CallToolRequest, in deviceIn) (*mcp.CallToolResult, any, error) {
-	st, err := s.view(ctx)
+	st, err := s.View(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -242,7 +242,7 @@ func (s *Server) getDevice(ctx context.Context, _ *mcp.CallToolRequest, in devic
 }
 
 func (s *Server) meters(ctx context.Context, _ *mcp.CallToolRequest, _ overviewIn) (*mcp.CallToolResult, any, error) {
-	st, err := s.view(ctx)
+	st, err := s.View(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -261,7 +261,7 @@ func (s *Server) meters(ctx context.Context, _ *mcp.CallToolRequest, _ overviewI
 }
 
 func (s *Server) bells(ctx context.Context, _ *mcp.CallToolRequest, in bellsIn) (*mcp.CallToolResult, any, error) {
-	st, err := s.view(ctx)
+	st, err := s.View(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

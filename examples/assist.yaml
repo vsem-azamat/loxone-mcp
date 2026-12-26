@@ -1,0 +1,16 @@
+# Example configuration of `loxone-mcp assist` (docs/assistants.md). Keep the real one private.
+listen: 127.0.0.1:8796 # a TLS proxy for public_url stands in front
+public_url: https://home.example.com
+
+# The Google OAuth client people sign in with, and who may control the home.
+# Its redirect URI is <public_url>/signin/callback.
+sign_in:
+  client_id: 000000000000-example.apps.googleusercontent.com
+  client_secret_file: assist-signin.secret # relative to this file
+  emails: [someone@gmail.com]
+
+# The cloud-to-cloud integration; leave this block out to use only Siri Shortcuts.
+google_home:
+  project_id: example-home-1234
+  client_id: loxone-home # made up here, entered in the Google Home Developer Console
+  client_secret_file: assist-google-home.secret # e.g. from `openssl rand -hex 32`

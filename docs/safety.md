@@ -21,7 +21,7 @@ The Miniserver state can refuse more at the moment of the call: a control locked
 
 ## The write path
 
-`server.execute` is the only code that sends control commands:
+`server.execute` is the only code that sends control commands, for the MCP tools and for the assistants ([Google Home and Siri](assistants.md)) alike:
 
 1. resolve the target; build every device's command from validated parts (numbers checked against ranges and formatted by code, mood and option ids taken from the Miniserver's own lists). If any command cannot be built, nothing is sent;
 2. skip devices known to be in the requested state already (`no_change`); a device whose state is unknown always gets the command;
@@ -32,7 +32,7 @@ No text from the caller reaches a command path: the UUID comes from the map, the
 
 ## Audit record
 
-One JSON line on stderr per device and write, `msg` `write`: `tool`, `client` (the MCP client name from `initialize`; behind a gateway that is the gateway, whose own audit names the token), `target`, `device`, `command`, `outcome` (`ok`, `unconfirmed`, `no_change`, `error`), `error`, `before`, `after`. Refused writes are logged as `write refused` with the reasons. The password, the token and hashes are never logged.
+One JSON line on stderr per device and write, `msg` `write`: `tool`, `client` (the MCP client name from `initialize`; behind a gateway that is the gateway, whose own audit names the token; `google-home:<email>` or `siri:<email>` for an assistant), `target`, `device`, `command`, `outcome` (`ok`, `unconfirmed`, `no_change`, `error`), `error`, `before`, `after`. Refused writes are logged as `write refused` with the reasons. The password, the token and hashes are never logged.
 
 ## Names from the Miniserver
 
