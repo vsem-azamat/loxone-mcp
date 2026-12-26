@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -200,7 +201,7 @@ func (s *Server) execute(ctx context.Context, req *mcp.CallToolRequest, st home.
 		watch[d.ID] = d.StateUUIDs()
 	}
 	confirmed := s.waitForStates(ctx, watch, sent)
-	s.checkHolds(ctx, st, scope.Devices, cmds, results, confirmed)
+	s.checkHolds(ctx, st, scope.Devices, cmds, results, confirmed, sent)
 	okCount := 0
 	for i, d := range scope.Devices {
 		results[i].After = st.Summary(d)
@@ -283,7 +284,7 @@ func (s *Server) waitForStates(ctx context.Context, watch map[string][]string, s
 // checkHolds waits, at most one settle time for all devices together, until every controller told
 // to hold a temperature reports that it does, and turns the results of the others into errors.
 // When the call or the connection ends first, the states are old and the result is unconfirmed.
-func (s *Server) checkHolds(ctx context.Context, st home.States, devices []*home.Device, cmds []home.Command, results []deviceResult, confirmed map[string]bool) {
+func (s *Server) checkHolds(ctx context.Context, st home.States, devices []*home.Device, cmds []home.Command, results []deviceResult, confirmed map[string]bool, since time.Time) {
 	deadline := time.NewTimer(s.opts.SettleWait)
 	defer deadline.Stop()
 	for expired := false; ; {
@@ -295,9 +296,16 @@ func (s *Server) checkHolds(ctx context.Context, st home.States, devices []*home
 				continue
 			}
 			ok, got := st.Holds(d, *cmds[i].Hold)
+			// a hold that is extended looks the same before and after the command
+			published := slices.ContainsFunc(d.StateUUIDs(), func(u string) bool {
+				v, found := st.Store.Get(u)
+				return found && v.Updated.After(since)
+			})
 			switch {
-			case ok:
+			case ok && published:
 				confirmed[d.ID] = true
+			case ok && expired:
+				confirmed[d.ID] = false
 			case !live:
 				confirmed[d.ID] = false
 			case expired:

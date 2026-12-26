@@ -253,6 +253,8 @@ func TestHeldTemperatureIsChecked(t *testing.T) {
 		{name: "another target", effect: map[string]float64{tempTarget: 5, activeMode: 3}, confirmed: true, err: "its target is 5 °C"},
 		{name: "nothing published", err: "its target is 19.5 °C"},
 		{name: "old target equals the request", before: map[string]float64{tempTarget: 21, activeMode: 1}, effect: map[string]float64{tempActual: 21.5}, confirmed: true, err: "does not hold 21 °C"},
+		{name: "extended", before: map[string]float64{tempTarget: 21, activeMode: held}, later: map[string]float64{activeMode: held}, ok: true, confirmed: true},
+		{name: "extended, nothing published", before: map[string]float64{tempTarget: 21, activeMode: held}, ok: true},
 		{name: "connection lost", effect: map[string]float64{tempActual: 21.5}, drop: true, ok: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
