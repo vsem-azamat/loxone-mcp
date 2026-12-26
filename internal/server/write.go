@@ -199,10 +199,18 @@ func (s *Server) execute(ctx context.Context, req *mcp.CallToolRequest, st home.
 		watch[d.ID] = d.StateUUIDs()
 	}
 	confirmed := s.waitForStates(ctx, watch, sent)
+	for i, d := range scope.Devices {
+		if want := cmds[i].Target; want != nil && results[i].OK && confirmed[d.ID] {
+			if ok, got := s.waitForTarget(ctx, st, d, *want); !ok {
+				results[i].OK = false
+				results[i].Error = fmt.Sprintf("the Miniserver took the command, but the target is %g °C instead of %g °C; stop_override returns to the schedule", got, *want)
+			}
+		}
+	}
 	okCount := 0
 	for i, d := range scope.Devices {
 		results[i].After = st.Summary(d)
-		if !results[i].NoChange && results[i].OK {
+		if _, sent := watch[d.ID]; sent {
 			c := confirmed[d.ID]
 			results[i].Confirmed = &c
 		}
@@ -274,6 +282,27 @@ func (s *Server) waitForStates(ctx context.Context, watch map[string][]string, s
 			return done
 		case <-ctx.Done():
 			return done
+		}
+	}
+}
+
+// waitForTarget waits, at most the settle time, until the device reports the temperature the
+// command set. It returns the last target the device reported.
+func (s *Server) waitForTarget(ctx context.Context, st home.States, d *home.Device, want float64) (bool, float64) {
+	deadline := time.NewTimer(s.opts.SettleWait)
+	defer deadline.Stop()
+	for {
+		changed := st.Store.Changed()
+		ok, got := st.TargetReached(d, want)
+		if ok {
+			return true, got
+		}
+		select {
+		case <-changed:
+		case <-deadline.C:
+			return false, got
+		case <-ctx.Done():
+			return false, got
 		}
 	}
 }

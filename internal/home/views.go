@@ -222,6 +222,9 @@ func (s States) climateSummary(d *Device, out map[string]any) {
 }
 
 func activeModeName(m int) string {
+	if isFixedTemperature(m) {
+		return "manual"
+	}
 	switch m {
 	case 0:
 		return "eco"
@@ -259,6 +262,10 @@ func operatingModeName(m int) string {
 	}
 }
 
+// isFixedTemperature reports whether a mode or override reason is the id of a held temperature
+// (see holdTemperature).
+func isFixedTemperature(id int) bool { return id >= 256 && id&fixedTemperature != 0 }
+
 var overrideReasons = map[int]string{
 	0: "none", 1: "presence (comfort)", 2: "window open (eco+)", 3: "comfort override", 4: "eco override",
 	5: "eco+ override", 6: "preparing: heating up", 7: "preparing: cooling down", 8: "overridden by source",
@@ -284,7 +291,9 @@ func (s States) overrides(d *Device) []map[string]any {
 	out := []map[string]any{}
 	for _, e := range entries {
 		m := map[string]any{"reason": overrideReasons[e.Reason], "started_by_app_timer": e.IsTimer}
-		if m["reason"] == nil {
+		if isFixedTemperature(e.Reason) {
+			m["reason"] = "fixed temperature"
+		} else if _, known := overrideReasons[e.Reason]; !known {
 			m["reason"] = strconv.Itoa(e.Reason)
 		}
 		if e.Start > 0 {

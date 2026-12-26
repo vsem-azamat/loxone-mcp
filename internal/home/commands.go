@@ -17,6 +17,9 @@ type Command struct {
 	Cmd  string
 	// NoChange is set when the device is already in the requested state; nothing is sent.
 	NoChange bool
+	// Target is the temperature a climate device must report as its target after the command;
+	// nil when the command does not set one.
+	Target *float64
 }
 
 // checkLive refuses a device the Miniserver currently locks against commands.
@@ -223,6 +226,46 @@ func (d *Device) checkTemperature(t *float64) (string, error) {
 	return formatNumber(math.Round(*t*2) / 2), nil
 }
 
+// Flags of a fixed-temperature mode id; the id is the temperature in tenths of a degree times
+// 256 plus the flags.
+const (
+	fixedTemperature = 16
+	fixedMayHeat     = 32
+	fixedMayCool     = 64
+)
+
+// holdTemperature builds the override that holds a temperature until a time, with the mode id the
+// Loxone web interface sends. The documented manual mode id 3 is not used: firmware 17.3 starts
+// that override but replaces the temperature with the building protection minimum. The id allows
+// only the direction the controller is working in: with both, a target below the room temperature
+// switches a heated room to cooling, and it stays there after the override.
+func (s States) holdTemperature(d *Device, t string, until int64) (Command, error) {
+	target, err := strconv.ParseFloat(t, 64)
+	if err != nil {
+		return Command{}, err
+	}
+	if m, ok := s.num(d, "operatingMode"); ok && (m < 0 || m > 2) {
+		return Command{}, fmt.Errorf("%s is in the operating mode %q, so it has no schedule to return to; a temperature can be held only in an automatic mode", d.ID, operatingModeName(int(m)))
+	}
+	id := int(math.Round(target*10))*256 + fixedTemperature
+	switch m, _ := s.num(d, "currentMode"); m {
+	case 1:
+		id += fixedMayHeat
+	case 2:
+		id += fixedMayCool
+	default:
+		return Command{}, fmt.Errorf("%s does not report whether it is heating or cooling; use action override with mode comfort or eco", d.ID)
+	}
+	return Command{UUID: d.UUID, Cmd: fmt.Sprintf("override/%d/%d/%.6f", id, until, target), Target: &target}, nil
+}
+
+// TargetReached reports whether the device's target temperature is the one a command set, and
+// the target it reports.
+func (s States) TargetReached(d *Device, want float64) (bool, float64) {
+	got, ok := s.num(d, "tempTarget")
+	return ok && math.Abs(got-want) < 0.05, got
+}
+
 // ClimateCommand builds the command of a climate action.
 func (s States) ClimateCommand(d *Device, a ClimateAction, now time.Time) (Command, error) {
 	if err := d.Writable(); err != nil {
@@ -248,7 +291,7 @@ func (s States) ClimateCommand(d *Device, a ClimateAction, now time.Time) (Comma
 		if err != nil {
 			return Command{}, err
 		}
-		return Command{UUID: d.UUID, Cmd: fmt.Sprintf("override/3/%d/%s", until, t)}, nil
+		return s.holdTemperature(d, t, until)
 	case "comfort_setpoint":
 		t, err := d.checkTemperature(a.Temperature)
 		if err != nil {
